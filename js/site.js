@@ -8,7 +8,7 @@
       nRates: 'விலை', nMeet: 'கூட்டங்கள்', nAct: 'நடவடிக்கைகள்', nAbout: 'நிர்வாகிகள்', lang: 'English',
       today: 'இன்றைய விலை', upd: 'புதுப்பிக்கப்பட்டது', stale: 'இன்றைய விலை இன்னும் பதிவிடப்படவில்லை. கடைசி விலை',
       none: 'விலை இன்னும் பதிவிடப்படவில்லை.', g22: '22 காரட் தங்கம்', g18: '18 காரட் தங்கம்', silver: 'வெள்ளி',
-      gram: '1 கிராம்', sov: '1 பவுன் (8 கி)', kg: '1 கிலோ', share: 'WhatsApp-ல் பகிர', hist: 'விலை வரலாறு', date: 'தேதி',
+      gram: '1 கிராம்', time: 'நேரம்', prev: 'முந்தைய பதிவு', chg: 'மாற்றம் (1 கிராமுக்கு)', sov: '1 பவுன் (8 கி)', kg: '1 கிலோ', share: 'WhatsApp-ல் பகிர', hist: 'விலை வரலாறு', date: 'தேதி',
       meetings: 'கூட்டங்கள்', activities: 'சங்க நடவடிக்கைகள்', empty: 'இன்னும் பதிவுகள் இல்லை.',
       err: 'தகவலை ஏற்ற முடியவில்லை. இணைய இணைப்பை சரிபார்த்து மீண்டும் முயற்சிக்கவும்.', retry: 'மீண்டும் முயல்க',
       contact: 'தொடர்புக்கு', office: 'நிர்வாகிகள்', vice: 'துணைத் தலைவர்கள்', joint: 'துணைச் செயலாளர்கள்',
@@ -20,7 +20,7 @@
       nRates: 'Rates', nMeet: 'Meetings', nAct: 'Activities', nAbout: 'Office bearers', lang: 'தமிழ்',
       today: "Today's rate", upd: 'Updated', stale: "Today's rate is not posted yet. Last rate",
       none: 'No rate has been posted yet.', g22: '22ct Gold', g18: '18ct Gold', silver: 'Silver',
-      gram: '1 gram', sov: '1 sovereign (8 g)', kg: '1 kg', share: 'Share on WhatsApp', hist: 'Rate history', date: 'Date',
+      gram: '1 gram', time: 'Time', prev: 'Previous update', chg: 'Change per gram', sov: '1 sovereign (8 g)', kg: '1 kg', share: 'Share on WhatsApp', hist: 'Rate history', date: 'Date',
       meetings: 'Meetings', activities: 'Association activities', empty: 'No posts yet.',
       err: 'Could not load the data. Please check your internet and try again.', retry: 'Try again',
       contact: 'Contact', office: 'Office bearers', vice: 'Vice Presidents', joint: 'Joint Secretaries',
@@ -46,10 +46,24 @@
   };
   const pick = (row, f) => row[f + '_' + L] || row[f + '_' + other()] || '';
 
+  // Change per gram versus the previous published rate.
+  const diff = (a, b) => Math.round((Number(a) - Number(b)) * 100) / 100;
+  const chg = (cur, prev) => {
+    if (prev == null) return '';
+    const d = diff(cur, prev);
+    if (!d) return '<small class="d0">(–)</small>';
+    return `<small class="${d > 0 ? 'up' : 'dn'}">(${d > 0 ? '▲' : '▼'} ${money(Math.abs(d))})</small>`;
+  };
+  const chgTxt = (cur, prev) => {
+    if (prev == null) return '';
+    const d = diff(cur, prev);
+    return d ? ` (${d > 0 ? '▲' : '▼'} ${money(Math.abs(d))})` : '';
+  };
+
   async function load() {
     const [s, r, p, q] = await Promise.all([
       sb.from('settings').select('*'),
-      sb.from('rates').select('*').order('published_at', { ascending: false }).limit(60),
+      sb.from('rates').select('*').order('published_at', { ascending: false }).limit(120),
       sb.from('posts').select('*').order('post_date', { ascending: false }).order('id', { ascending: false }).limit(100),
       sb.from('people').select('*').order('sort').order('id')
     ]);
@@ -67,35 +81,49 @@
     const r = D.rates[0];
     if (!r) return `<h2>${t('today')}</h2><p class="empty">${t('none')}</p>`;
     const fresh = dayKey(r.published_at) === dayKey(Date.now());
+    const p = D.rates[1];
     const rows = [
-      [t('g22'), r.gold22, t('sov'), 8],
-      [t('g18'), r.gold18, t('sov'), 8],
-      [t('silver'), r.silver, t('kg'), 1000]
+      [t('g22'), r.gold22, p && p.gold22, t('sov'), 8],
+      [t('g18'), r.gold18, p && p.gold18, t('sov'), 8],
+      [t('silver'), r.silver, p && p.silver, t('kg'), 1000]
     ];
-    const cards = rows.map(([n, v, u, q]) =>
-      `<div class="card rate"><div>${esc(n)}<br><b>${money(v)}</b> <small>/ ${t('gram')}</small></div>` +
+    const cards = rows.map(([n, v, pv, u, q]) =>
+      `<div class="card rate"><div>${esc(n)}<br><b>${money(v)}</b> <small>/ ${t('gram')}</small> ${chg(v, pv)}</div>` +
       `<div class="right"><small>${esc(u)}</small><br>${money(Number(v) * q)}</div></div>`).join('');
 
-    const seen = new Set();
-    const days = [];
-    for (const x of D.rates) {
+    // Every update of the last 14 days, newest first, each with its change from the update before it.
+    const hist = [];
+    let lastDay = '';
+    let nDays = 0;
+    for (let i = 0; i < D.rates.length; i++) {
+      const x = D.rates[i];
+      const pv = D.rates[i + 1];
       const k = dayKey(x.published_at);
-      if (!seen.has(k)) { seen.add(k); days.push([k, x]); }
-      if (days.length >= 14) break;
+      if (k !== lastDay) {
+        if (++nDays > 14) break;
+        lastDay = k;
+        hist.push(`<tr class="day"><td colspan="4">${dmy(k)}</td></tr>`);
+      }
+      const tm = stamp(x.published_at).split(' ').slice(1).join(' ');
+      hist.push(`<tr><td>${esc(tm)}</td>` +
+        `<td>${money(x.gold22)}<br>${chg(x.gold22, pv && pv.gold22)}</td>` +
+        `<td>${money(x.gold18)}<br>${chg(x.gold18, pv && pv.gold18)}</td>` +
+        `<td>${money(x.silver)}<br>${chg(x.silver, pv && pv.silver)}</td></tr>`);
     }
-    const hist = days.map(([k, x]) =>
-      `<tr><td>${dmy(k)}</td><td>${money(x.gold22)}</td><td>${money(x.gold18)}</td><td>${money(x.silver)}</td></tr>`).join('');
 
-    const msg = `${S('name')}\n${dmy(dayKey(r.published_at))}\n${t('g22')}: ${money(r.gold22)}\n${t('g18')}: ${money(r.gold18)}\n` +
-      `${t('silver')}: ${money(r.silver)}\n(${t('gram')})\n${location.origin}${location.pathname}`;
+    const msg = `${S('name')}\n${stamp(r.published_at)}\n` +
+      `${t('g22')}: ${money(r.gold22)}${chgTxt(r.gold22, p && p.gold22)}\n` +
+      `${t('g18')}: ${money(r.gold18)}${chgTxt(r.gold18, p && p.gold18)}\n` +
+      `${t('silver')}: ${money(r.silver)}${chgTxt(r.silver, p && p.silver)}\n(${t('gram')})\n${location.origin}${location.pathname}`;
     const disc = S('disclaimer');
     return `<h2>${t('today')}</h2>
       <p class="${fresh ? 'mut' : 'err'}"><small style="color:inherit">${fresh ? t('upd') : t('stale')}: ${esc(stamp(r.published_at))}</small></p>
       ${cards}
+      ${p ? `<p class="mut"><small>${t('chg')} · ${t('prev')}: ${esc(stamp(p.published_at))}</small></p>` : ''}
       ${disc ? `<p><small>${esc(disc)}</small></p>` : ''}
       <p style="margin:10px 0"><a class="btn solid" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(msg)}">${t('share')}</a></p>
       <h2>${t('hist')}</h2>
-      <table><tr><th>${t('date')}</th><th>22ct</th><th>18ct</th><th>${t('silver')}</th></tr>${hist}</table>`;
+      <table><tr><th>${t('time')}</th><th>22ct</th><th>18ct</th><th>${t('silver')}</th></tr>${hist.join('')}</table>`;
   }
 
   function viewPosts(kind) {
