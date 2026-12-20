@@ -76,3 +76,7 @@ body.admin{background:#f7f2e6}
 .toast.bad{background:var(--bad)}
 .help h2{margin-top:22px}
 .help li{margin-left:20px;margin-bottom:4px}
+.up{color:var(--ok);font-weight:600}
+.dn{color:var(--bad);font-weight:600}
+.d0{color:var(--mut)}
+tr.day td{background:#f6ecc8;color:var(--m);font-weight:600;text-align:left}
